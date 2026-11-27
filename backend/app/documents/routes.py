@@ -1,5 +1,6 @@
 import uuid
 import re
+import os
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,7 +14,9 @@ from app.schemas.document import (
     DocumentCreate, 
     DocumentResponse, 
     UploadUrlRequest, 
-    UploadUrlResponse
+    UploadUrlResponse,
+    DocumentPagesResponse,
+    PageDetailResponse
 )
 from app.storage.s3 import generate_presigned_upload_url
 
@@ -144,6 +147,57 @@ def get_document(
         )
         
     return document
+
+
+@router.get(
+    "/{document_id}/pages",
+    response_model=DocumentPagesResponse
+)
+def get_document_pages(
+    document_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    document = (
+        db.query(Document)
+        .filter(Document.id == document_id, Document.user_id == current_user.id)
+        .first()
+    )
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found"
+        )
+
+    storage_dir = os.path.join("storage", "processed", str(document.id))
+    pages = []
+    if os.path.exists(storage_dir):
+        files = os.listdir(storage_dir)
+        page_nums = sorted(list({
+            int(m.group(1)) for f in files if (m := re.match(r"page_(\d+)\.jpg", f))
+        }))
+        for p_num in page_nums:
+            img_file = f"page_{p_num}.jpg"
+            txt_file = f"page_{p_num}.jpg.txt"
+            txt_path = os.path.join(storage_dir, txt_file)
+            txt_content = None
+            if os.path.exists(txt_path):
+                with open(txt_path, "r", encoding="utf-8", errors="ignore") as f:
+                    txt_content = f.read()
+            pages.append(PageDetailResponse(
+                page_number=p_num,
+                image_filename=img_file,
+                text_filename=txt_file,
+                text_content=txt_content,
+                image_exists=os.path.exists(os.path.join(storage_dir, img_file)),
+                text_exists=os.path.exists(txt_path)
+            ))
+
+    return DocumentPagesResponse(
+        document_id=document.id,
+        total_pages=len(pages),
+        pages=pages
+    )
 
 
 @router.delete(

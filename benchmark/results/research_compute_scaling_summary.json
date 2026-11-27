@@ -1,0 +1,91 @@
+{
+  "single_iteration_stage_profile": {
+    "total_wall_ms": 591.03,
+    "total_cpu_ms": 828.12,
+    "core_utilization_pct": 140.11,
+    "stages": [
+      {
+        "stage": "1. 356 DPI Rendering",
+        "wall_ms": 43.28,
+        "cpu_ms": 31.25,
+        "share_pct": 7.3
+      },
+      {
+        "stage": "2. Quality Analysis (Blur/Contrast)",
+        "wall_ms": 113.6,
+        "cpu_ms": 187.5,
+        "share_pct": 19.2
+      },
+      {
+        "stage": "3. Superposition Model",
+        "wall_ms": 343.95,
+        "cpu_ms": 515.62,
+        "share_pct": 58.2
+      },
+      {
+        "stage": "4. JPEG Compression & Storage",
+        "wall_ms": 87.52,
+        "cpu_ms": 93.75,
+        "share_pct": 14.8
+      },
+      {
+        "stage": "5. OCR Text & Metadata",
+        "wall_ms": 2.68,
+        "cpu_ms": 0.0,
+        "share_pct": 0.5
+      }
+    ]
+  },
+  "multithreading_scaling": {
+    "1_threads": {
+      "worker_threads": 1,
+      "wall_duration_seconds": 5.498,
+      "cpu_time_seconds": 7.484,
+      "aggregate_system_cpu_pct": 17.02,
+      "core_equivalent_utilization_pct": 136.13,
+      "speedup_factor": 1.0,
+      "parallel_efficiency_pct": 100.0,
+      "throughput_docs_per_sec": 1.82
+    },
+    "2_threads": {
+      "worker_threads": 2,
+      "wall_duration_seconds": 4.06,
+      "cpu_time_seconds": 9.578,
+      "aggregate_system_cpu_pct": 29.49,
+      "core_equivalent_utilization_pct": 235.92,
+      "speedup_factor": 1.35,
+      "parallel_efficiency_pct": 67.5,
+      "throughput_docs_per_sec": 2.46
+    },
+    "4_threads": {
+      "worker_threads": 4,
+      "wall_duration_seconds": 3.804,
+      "cpu_time_seconds": 13.953,
+      "aggregate_system_cpu_pct": 45.85,
+      "core_equivalent_utilization_pct": 366.8,
+      "speedup_factor": 1.45,
+      "parallel_efficiency_pct": 36.2,
+      "throughput_docs_per_sec": 2.63
+    },
+    "8_threads": {
+      "worker_threads": 8,
+      "wall_duration_seconds": 4.398,
+      "cpu_time_seconds": 20.188,
+      "aggregate_system_cpu_pct": 57.38,
+      "core_equivalent_utilization_pct": 459.02,
+      "speedup_factor": 1.25,
+      "parallel_efficiency_pct": 15.6,
+      "throughput_docs_per_sec": 2.27
+    }
+  },
+  "scaling_30_to_80_model": {
+    "initial_cpu_utilization_pct": 30.0,
+    "target_cpu_utilization_pct": 80.0,
+    "speedup_ratio": 2.667,
+    "initial_duration_seconds": 5.498,
+    "projected_duration_at_80_pct_seconds": 2.062,
+    "absolute_time_saved_seconds": 3.436,
+    "latency_reduction_pct": 62.5,
+    "explanation": "When operating at 30% CPU utilization, the core is idle or stalled 70% of the time (due to disk I/O, sequential single-thread locks, or memory bus latency). By saturating the compute pipeline to 80% through asynchronous parallel workers, throughput scales by 2.67x, reducing latency from 5.5s down to 2.06s."
+  }
+}

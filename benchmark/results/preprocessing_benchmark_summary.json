@@ -1,0 +1,33 @@
+{
+  "workload": {
+    "total_files": 10,
+    "max_concurrency": 8,
+    "target_sla_seconds": 6.0,
+    "target_met": false
+  },
+  "baseline_without_preprocessing": {
+    "total_batch_duration_seconds": 0.0683,
+    "throughput_docs_per_sec": 146.41,
+    "latency_ms": {
+      "min": 11.79,
+      "median": 54.02,
+      "p95": 55.89,
+      "max": 55.89
+    }
+  },
+  "with_356_dpi_preprocessing_and_superposition": {
+    "total_batch_duration_seconds": 10.4146,
+    "throughput_docs_per_sec": 0.96,
+    "superposition_enhancements_applied": 5,
+    "artifacts_generated": {
+      "jpg_images": 10,
+      "jpg_txt_files": 10
+    },
+    "latency_ms": {
+      "min": 2604.76,
+      "median": 3811.55,
+      "p95": 7532.82,
+      "max": 7532.82
+    }
+  }
+}

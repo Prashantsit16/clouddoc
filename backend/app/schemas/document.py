@@ -28,3 +28,17 @@ class DocumentResponse(BaseModel):
     model_config = {
         "from_attributes": True
     }
+
+
+class PageDetailResponse(BaseModel):
+    page_number: int
+    image_filename: str
+    text_filename: str
+    text_content: Optional[str] = None
+    image_exists: bool
+    text_exists: bool
+
+class DocumentPagesResponse(BaseModel):
+    document_id: int
+    total_pages: int
+    pages: list[PageDetailResponse]

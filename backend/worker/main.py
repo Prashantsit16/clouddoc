@@ -14,6 +14,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.database import SessionLocal
 from app.models.document import Document
+from app.processing import DocumentPreprocessorPipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -21,6 +22,9 @@ logger = logging.getLogger(__name__)
 class WorkerSettings(BaseSettings):
     aws_region: str = "us-east-1"
     aws_sqs_queue_name: str = "clouddoc-document-processing"
+    processed_storage_dir: str = "storage/processed"
+    target_dpi: int = 356
+    contrast_threshold: float = 120.0
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -28,6 +32,13 @@ class WorkerSettings(BaseSettings):
     )
 
 settings = WorkerSettings()
+
+# Initialize global pipeline instance
+preprocessor_pipeline = DocumentPreprocessorPipeline(
+    contrast_threshold=settings.contrast_threshold,
+    output_base_dir=settings.processed_storage_dir,
+    enable_ocr=True
+)
 
 def get_queue_url(sqs_client, queue_name):
     try:
@@ -37,17 +48,49 @@ def get_queue_url(sqs_client, queue_name):
         logger.error(f"Failed to get Queue URL for {queue_name}: {e}")
         raise
 
-def extract_text_from_pdf(file_bytes: bytes) -> str:
-    text = ""
+def extract_text_from_pdf(file_bytes: bytes, document_id: int | str = "doc") -> tuple[str, list]:
+    """
+    Processes PDF through 356 DPI preprocessor, quality checks (contrast < 120 superposition model),
+    saves page images and text files, and returns extracted text.
+    """
     try:
-        # Open the PDF from memory
-        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
-            for page in doc:
-                text += page.get_text()
-        return text.strip()
+        result = preprocessor_pipeline.process_pdf(
+            pdf_source=file_bytes,
+            document_id=document_id
+        )
+        logger.info(
+            f"Document {document_id} preprocessed: {result.total_pages} pages at 356 DPI. "
+            f"Avg Contrast={result.average_contrast}, Enhancements={result.enhancement_count}"
+        )
+        return result.extracted_text, result.pages
     except Exception as e:
-        logger.error(f"Failed to extract text from PDF: {e}")
-        raise ValueError("Invalid or corrupted PDF file") from e
+        logger.warning(f"356 DPI preprocessor encountered issue: {e}. Falling back to baseline stream extraction.")
+        try:
+            text = ""
+            with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+                for page in doc:
+                    text += page.get_text()
+            return text.strip(), []
+        except Exception as fallback_err:
+            logger.error(f"Failed baseline text extraction: {fallback_err}")
+            raise ValueError("Invalid or corrupted PDF file") from fallback_err
+
+def upload_page_artifacts(s3_client, bucket_name: str, document: Document, pages: list):
+    """Optionally syncs rendered 356 DPI page images and page texts back to S3."""
+    if not s3_client or not bucket_name or not pages:
+        return
+    for page in pages:
+        try:
+            img_key = f"users/{document.user_id}/documents/{document.id}/pages/page_{page.page_number}.jpg"
+            txt_key = f"users/{document.user_id}/documents/{document.id}/pages/page_{page.page_number}.jpg.txt"
+            if os.path.exists(page.image_path):
+                with open(page.image_path, "rb") as f:
+                    s3_client.put_object(Bucket=bucket_name, Key=img_key, Body=f.read(), ContentType="image/jpeg")
+            if os.path.exists(page.text_path):
+                with open(page.text_path, "rb") as f:
+                    s3_client.put_object(Bucket=bucket_name, Key=txt_key, Body=f.read(), ContentType="text/plain")
+        except Exception as e:
+            logger.warning(f"Could not upload page artifact {page.page_number} to S3: {e}")
 
 def process_message(msg, sqs_client, s3_client, queue_url):
     body = msg.get("Body")
@@ -88,8 +131,6 @@ def process_message(msg, sqs_client, s3_client, queue_url):
             bucket_name = s3_data["bucket"]["name"]
             object_key = s3_data["object"]["key"]
             
-            # S3 object keys might be URL-encoded (e.g., spaces replaced by +)
-            # urllib.parse.unquote_plus can decode them if necessary.
             import urllib.parse
             object_key = urllib.parse.unquote_plus(object_key)
             
@@ -100,8 +141,6 @@ def process_message(msg, sqs_client, s3_client, queue_url):
             
         process_document(object_key, bucket_name, s3_client)
         
-    # If we got here and didn't raise an exception inside process_document, 
-    # we consider the message processed successfully (or safely skipped).
     sqs_client.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt_handle)
     logger.info("Message processed and deleted from SQS.")
 
@@ -111,42 +150,41 @@ def process_document(object_key: str, bucket_name: str, s3_client):
         # 1. Locate Document in DB
         document = db.query(Document).filter(Document.object_key == object_key).first()
         if not document:
-            # We don't have this document in DB. This means the S3 upload wasn't initiated by our backend 
-            # or the DB transaction didn't commit successfully. Log and skip.
             logger.error(f"Document with object_key '{object_key}' not found in database.")
-            # We raise so the message isn't deleted, allowing redelivery if it's a race condition.
-            # But normally S3 upload happens after DB commit, so it should be there.
             raise ValueError(f"Document not found for {object_key}")
             
         # 2. Update status to processing
         document.status = "processing"
         db.commit()
-        logger.info(f"Document {document.id} status set to processing. S3 Bucket: {bucket_name}, DB Object Key: {object_key}, Worker Download Key: {object_key}")
+        logger.info(f"Document {document.id} status set to processing.")
 
         # 3. Download object from S3
         try:
-            logger.info(f"Worker attempting to download exactly: s3://{bucket_name}/{object_key}")
+            logger.info(f"Worker downloading: s3://{bucket_name}/{object_key}")
             s3_response = s3_client.get_object(Bucket=bucket_name, Key=object_key)
             file_bytes = s3_response["Body"].read()
         except ClientError as e:
             logger.error(f"Failed to download from S3: {e}")
             raise
 
-        # 4. Extract Text
-        extracted_text = extract_text_from_pdf(file_bytes)
+        # 4. Extract Text with 356 DPI Preprocessing & Quality Checks
+        extracted_text, page_results = extract_text_from_pdf(file_bytes, document_id=document.id)
         
-        # 5. Save and complete
+        # 5. Persist page artifacts back to S3 if configured
+        if s3_client and page_results:
+            upload_page_artifacts(s3_client, bucket_name, document, page_results)
+
+        # 6. Save and complete
         document.extracted_text = extracted_text
         document.status = "completed"
         document.error_message = None
         db.commit()
-        logger.info(f"Document {document.id} processed successfully.")
+        logger.info(f"Document {document.id} processed successfully with 356 DPI pipeline.")
 
     except Exception as e:
         logger.error(f"Error processing document {object_key}: {e}")
-        # Mark as failed in DB
         try:
-            db.rollback() # Ensure transaction is clean
+            db.rollback()
             doc = db.query(Document).filter(Document.object_key == object_key).first()
             if doc:
                 doc.status = "failed"
@@ -156,7 +194,6 @@ def process_document(object_key: str, bucket_name: str, s3_client):
         except Exception as db_err:
             logger.error(f"Failed to update database error state: {db_err}")
             
-        # Re-raise so the outer loop does NOT delete the SQS message
         raise
     finally:
         db.close()
@@ -166,15 +203,15 @@ def run_worker():
     s3 = boto3.client("s3", region_name=settings.aws_region)
     
     queue_url = get_queue_url(sqs, settings.aws_sqs_queue_name)
-    logger.info(f"Starting worker. Polling SQS queue: {queue_url}")
+    logger.info(f"Starting worker with 356 DPI preprocessing. Polling SQS queue: {queue_url}")
     
     while True:
         try:
             response = sqs.receive_message(
                 QueueUrl=queue_url,
                 MaxNumberOfMessages=1,
-                WaitTimeSeconds=20, # Long polling
-                VisibilityTimeout=60 # Hide message from other workers for 60 seconds
+                WaitTimeSeconds=20,
+                VisibilityTimeout=60
             )
             
             messages = response.get("Messages", [])
@@ -186,7 +223,7 @@ def run_worker():
             break
         except Exception as e:
             logger.error(f"Unexpected error in polling loop: {e}")
-            time.sleep(5) # Backoff before retrying
+            time.sleep(5)
 
 if __name__ == "__main__":
     run_worker()

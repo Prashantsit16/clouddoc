@@ -9,6 +9,19 @@ __pycache__/
 .venv/
 venv/
 env/
+.pytest_cache/
+
+# Local runtime storage & generated artifacts
+storage/*
+!storage/.gitkeep
+benchmark/results/*/
+!benchmark/results/*.json
+!benchmark/results/*.csv
+
+# Backups and temporary files
+*.bak
+*_backup.py
+*.tmp
 
 # Node
 node_modules/
